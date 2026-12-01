@@ -18,6 +18,7 @@ from pyomo.opt import SolverFactory
 from pyomo.contrib.pyros.config import pyros_config, logger_domain
 from pyomo.contrib.pyros.pyros_algorithm_methods import ROSolver_iterative_solve
 from pyomo.contrib.pyros.solve_data import ROSolveResults
+from pyomo.contrib.pyros.dr_interface import PolynomialDecisionRule
 from pyomo.contrib.pyros.util import (
     load_final_solution,
     pyrosTerminationCondition,
@@ -468,11 +469,17 @@ class PyROS(object):
                     pyrosTerminationCondition.robust_feasible,
                 }
                 if termination_acceptable:
-                    load_final_solution(
+                    dr_coeffs_dict, worst_case_param_vals = load_final_solution(
                         model_data=model_data,
                         master_soln=pyros_soln.master_results,
                         original_user_var_partitioning=user_var_partitioning,
                     )
+                    return_soln.decision_rule = PolynomialDecisionRule(
+                        num_recourse_vars=len(config.second_stage_variables),
+                        num_uncertain_params=len(config.uncertain_params),
+                        coeffs_dict=dr_coeffs_dict,
+                    )
+                    return_soln.worst_case_param_vals = worst_case_param_vals
 
                 # get the most recent master objective, if available
                 return_soln.final_objective_value = None

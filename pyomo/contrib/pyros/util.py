@@ -23,7 +23,7 @@ import os
 import timeit
 
 from pyomo.common.collections import ComponentMap, ComponentSet
-from pyomo.common.dependencies import scipy as sp
+from pyomo.common.dependencies import numpy as np, scipy as sp
 from pyomo.common.flags import NOTSET
 from pyomo.common.errors import ApplicationError, InvalidValueError
 from pyomo.common.log import Preformatted
@@ -3130,6 +3130,9 @@ def add_decision_rule_constraints(model_data):
     model_data.working_model.dr_var_to_exponent_map = dr_var_to_exponent_map = (
         ComponentMap()
     )
+    model_data.working_model.dr_var_to_param_combo_map = dr_var_to_param_combo_map = (
+        ComponentMap()
+    )
 
     # facilitate retrieval of DR equation for a given
     # effective second-stage variable later
@@ -3166,6 +3169,7 @@ def add_decision_rule_constraints(model_data):
             # map decision rule var to degree (exponent) of the
             # associated monomial with respect to the uncertain params
             dr_var_to_exponent_map[dr_var] = len(param_combo)
+            dr_var_to_param_combo_map[dr_var] = param_combo
 
         # declare constraint on model
         decision_rule_eqns[idx] = dr_expression - eff_ss_var == 0
@@ -3203,11 +3207,36 @@ def load_final_solution(model_data, master_soln, original_user_var_partitioning)
 
     Parameters
     ----------
+    model_data : ModelData
+        Fully preprocessed model data object.
     master_soln : MasterResults
         Master solution object, containing the master model.
     original_user_var_partitioning : VariablePartitioning
         User partitioning of the variables of the original
         model.
+
+    Returns
+    -------
+    dr_coeffs_dict : None or dict[int, (numpy.ndarray, numpy.ndarray)]
+        Each entry maps a monomial degree `d` to two 2D arrays.
+        Let `K_d` be the number of combinations, with replacement,
+        of `d` of the ``num_unc_params`` uncertain parameters.
+        The first array is an array of shape
+        (`K_d`, `d`) containing positional indices of uncertain
+        parameters involved in the monomials.
+        The second array is an array of shape
+        (``num_recourse_vars``, `K_d`) containing the
+        monomial coefficients.
+        Here `d` ranges from 0 to ``config.decision_rule_order``
+        (inclusive).
+        If there are no second-stage variables, then an empty dict
+        is returned.
+    worst_case_param_vals : None or numpy.ndarray of float
+        If ``config.objective_focus`` is ``ObjectiveType.worst_case``,
+        then this value is set to the parameter realization
+        of the master problem scenario block with the worst
+        objective function value.
+        Otherwise, this value is set to None.
     """
     config = model_data.config
     if config.objective_focus == ObjectiveType.nominal:
@@ -3230,6 +3259,97 @@ def load_final_solution(model_data, master_soln, original_user_var_partitioning)
     )
     for orig_var, master_blk_var in zip(original_model_vars, master_soln_vars):
         orig_var.set_value(master_blk_var.value, skip_validation=True)
+    worst_case_param_vals = np.array(
+        [param.value for param in soln_master_blk.uncertain_params]
+    )
+
+    dr_coeffs_dict = assemble_final_dr_coefficients(soln_master_blk, config)
+
+    return dr_coeffs_dict, worst_case_param_vals
+
+
+def assemble_final_dr_coefficients(working_model, config):
+    """
+    Assemble final DR coefficients.
+
+    Parameters
+    ----------
+    working_model : BlockData
+        Preprocessed working model block, such as a scenario
+        block of the master model.
+    config : ConfigDict
+        PyROS solver options.
+
+    Returns
+    -------
+    dr_coeffs_dict : None or dict[int, (numpy.ndarray, numpy.ndarray)]
+        Each entry maps a monomial degree `d` to two 2D arrays.
+        Let `K_d` be the number of combinations, with replacement,
+        of `d` of the ``num_unc_params`` uncertain parameters.
+        The first array is an array of shape
+        (`K_d`, `d`) containing positional indices of uncertain
+        parameters involved in the monomials.
+        The second array is an array of shape
+        (``num_recourse_vars``, `K_d`) containing the
+        monomial coefficients.
+        Here `d` ranges from 0 to ``config.decision_rule_order``
+        (inclusive).
+        If there are no second-stage variables, then an empty dict
+        is returned.
+    """
+    second_stage_vars_set = ComponentSet(
+        working_model.user_var_partitioning.second_stage_variables
+    )
+    if not second_stage_vars_set:
+        return {}
+    effective_second_stage_vars_set = ComponentSet(
+        working_model.effective_var_partitioning.second_stage_variables
+    )
+    uncertain_params_set = ComponentSet(working_model.uncertain_params)
+    num_second_stage_vars = len(second_stage_vars_set)
+    num_uncertain_params = len(uncertain_params_set)
+
+    dr_coeffs_index_dict = {
+        deg: np.array(
+            list(it.combinations_with_replacement(range(num_uncertain_params), deg))
+        )
+        for deg in range(config.decision_rule_order + 1)
+    }
+    dr_coeffs_coeffs_dict = {
+        deg: np.zeros((num_second_stage_vars, idx_arr.shape[0]))
+        for deg, idx_arr in dr_coeffs_index_dict.items()
+    }
+
+    param_to_idx_map = ComponentMap(
+        (param, idx) for idx, param in enumerate(uncertain_params_set)
+    )
+    for ss_idx, working_ss_var in enumerate(
+        working_model.user_var_partitioning.second_stage_variables
+    ):
+        # nonadjustable second-stage vars follow static decision rules
+        if working_ss_var not in effective_second_stage_vars_set:
+            dr_coeffs_coeffs_dict[0][ss_idx] = working_ss_var.value
+            continue
+
+        # get decision rule coefficients for adjustable variables
+        indexed_dr_var = working_model.eff_ss_var_to_dr_var_map[working_ss_var]
+        for dr_vdata in indexed_dr_var.values():
+            dr_monomial_params = working_model.dr_var_to_param_combo_map[dr_vdata]
+            param_idx_tup = tuple(
+                param_to_idx_map[param] for param in dr_monomial_params
+            )
+            deg = len(param_idx_tup)
+            dr_coeff_idx = np.where(
+                np.all(param_idx_tup == dr_coeffs_index_dict[deg], axis=-1)
+            )[0]
+            dr_coeffs_coeffs_dict[deg][ss_idx, *dr_coeff_idx] = dr_vdata.value
+
+    return {
+        deg: (idxs, coeffs)
+        for (deg, idxs), coeffs in zip(
+            dr_coeffs_index_dict.items(), dr_coeffs_coeffs_dict.values()
+        )
+    }
 
 
 def write_subproblem(model, fname, config):
