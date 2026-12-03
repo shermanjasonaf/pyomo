@@ -23,6 +23,7 @@ from pyomo.common.errors import InvalidValueError
 from pyomo.common.gc_manager import PauseGC
 from pyomo.common.log import LoggingIntercept
 from pyomo.common.tee import capture_output
+from pyomo.contrib.pyros.dr_interface import PolynomialDecisionRule
 from pyomo.core.base.set_types import NonNegativeIntegers
 from pyomo.core.base.units_container import pint_available
 from pyomo.repn.plugins import nl_writer as pyomo_nl_writer
@@ -261,6 +262,170 @@ def build_leyffer_two_cons_two_params():
     m.obj = Objective(expr=(m.x1 - 4) ** 2 + (m.x2 - m.u2) ** 2)
 
     return m
+
+
+def assert_decision_rules_equal(
+    test: unittest.TestCase, dr1: PolynomialDecisionRule, dr2: PolynomialDecisionRule
+):
+    """
+    Assert two decision rule objects are nearly equal to each other.
+    """
+    standard_msg = "Decision rules not (almost) equal"
+    if dr1.num_recourse_vars != dr2.num_recourse_vars:
+        test.fail(
+            f"{standard_msg}: First decision rule "
+            f"has {dr1.num_recourse_vars} recourse variables, "
+            f"whereas second decision rule has {dr2.num_recourse_vars}."
+        )
+    if dr1.num_uncertain_params != dr2.num_uncertain_params:
+        test.fail(
+            f"{standard_msg}: First decision rule "
+            f"has {dr1.num_uncertain_params} uncertain parameters, "
+            f"whereas second decision rule has {dr2.num_uncertain_params}."
+        )
+    if dr1.coeffs_dict.keys() != dr2.coeffs_dict.keys():
+        test.fail(
+            f"{standard_msg}: First decision rule coefficients dict has keys "
+            f"has {dr1.coeffs_dict.keys()}, "
+            f"whereas second decision coefficients dict has keys "
+            f"{dr2.coeffs_dict.keys()}."
+        )
+    for deg in dr1.coeffs_dict:
+        try:
+            np.testing.assert_allclose(
+                dr1.coeffs_dict[deg][0], dr2.coeffs_dict[deg][0], atol=1e-7
+            )
+        except AssertionError as exc:
+            # if this check fails, there is an issue with assertions
+            # in PolynomialDecisionRule constructor
+            test.fail(
+                f"{standard_msg}: Parity checks for indices of degree "
+                f"{deg} terms resulted in the following exception: {exc}"
+            )
+        try:
+            np.testing.assert_allclose(
+                dr1.coeffs_dict[deg][1], dr2.coeffs_dict[deg][1], atol=1e-7
+            )
+        except AssertionError as exc:
+            test.fail(
+                f"{standard_msg}: Parity checks for coefficients of degree "
+                f"{deg} terms resulted in the following exception: {exc}"
+            )
+
+
+class TestAssertDecisionRulesEqual(unittest.TestCase):
+    def test_decision_rules_equal(self):
+        dr = PolynomialDecisionRule(
+            num_recourse_vars=2,
+            num_uncertain_params=3,
+            coeffs_dict={
+                0: (np.array([[]]), np.array([[1.0], [1.5]])),
+                1: (
+                    np.array([[0], [1], [2]]),
+                    np.array([[0.0, 1e-4, 2.0], [0.0, 1.3, 1000]]),
+                ),
+                2: (
+                    np.array([[0, 0], [0, 1], [0, 2], [1, 1], [1, 2], [2, 2]]),
+                    np.array([[1e-4, 1e-2, 100, 20, 2000, 0.0], [1, 2, 3, 4, 5, 6]]),
+                ),
+            },
+        )
+        assert_decision_rules_equal(self, dr, dr)
+
+    def test_decision_rules_equal_recourse_mismatch(self):
+        exc_str = "First.*has 2 recourse variables, whereas.*second.*has 0"
+        with self.assertRaisesRegex(self.failureException, exc_str):
+            assert_decision_rules_equal(
+                self,
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={0: (np.array([[]]), np.array([[1.0], [1.5]]))},
+                ),
+                PolynomialDecisionRule(
+                    num_recourse_vars=0, num_uncertain_params=3, coeffs_dict={}
+                ),
+            )
+
+    def test_decision_rules_equal_param_mismatch(self):
+        exc_str = "First.*has 3 uncertain parameters, whereas.*second.*has 2"
+        with self.assertRaisesRegex(self.failureException, exc_str):
+            assert_decision_rules_equal(
+                self,
+                PolynomialDecisionRule(
+                    num_recourse_vars=0, num_uncertain_params=3, coeffs_dict={}
+                ),
+                PolynomialDecisionRule(
+                    num_recourse_vars=0, num_uncertain_params=2, coeffs_dict={}
+                ),
+            )
+
+    def test_decision_rules_coeffs_dict_keys_mismatch(self):
+        exc_str = r"First.*dict has keys.*[0].*whereas second.*has keys.*[0, 1]"
+        with self.assertRaisesRegex(self.failureException, exc_str):
+            assert_decision_rules_equal(
+                self,
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={0: (np.empty((1, 0)), np.array([[1.0], [1.5]]))},
+                ),
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={
+                        0: (np.empty((1, 0)), np.array([[1.0], [1.5]])),
+                        1: (np.array([[0], [1], [2]]), np.zeros((2, 3))),
+                    },
+                ),
+            )
+
+    def test_decision_rules_coeffs_dict_coeffs_mismatch(self):
+        exc_str = r"Parity checks for coefficients.*degree 0.*exception"
+        with self.assertRaisesRegex(self.failureException, exc_str):
+            assert_decision_rules_equal(
+                self,
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={
+                        0: (np.empty((1, 0)), np.array([[1.0], [1.5]])),
+                        1: (np.array([[0], [1], [2]]), np.zeros((2, 3))),
+                    },
+                ),
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={
+                        # first static coefficient slightly off
+                        0: (np.empty((1, 0)), np.array([[1.0 + 1e-5], [1.5]])),
+                        1: (np.array([[0], [1], [2]]), np.zeros((2, 3))),
+                    },
+                ),
+            )
+
+        exc_str = r"Parity checks for coefficients.*degree 1.*exception"
+        with self.assertRaisesRegex(self.failureException, exc_str):
+            assert_decision_rules_equal(
+                self,
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={
+                        0: (np.empty((1, 0)), np.array([[1.0], [1.5]])),
+                        1: (np.array([[0], [1], [2]]), np.zeros((2, 3))),
+                    },
+                ),
+                PolynomialDecisionRule(
+                    num_recourse_vars=2,
+                    num_uncertain_params=3,
+                    coeffs_dict={
+                        0: (np.empty((1, 0)), np.array([[1.0], [1.5]])),
+                        # coefficients slightly nonzero
+                        1: (np.array([[0], [1], [2]]), np.full((2, 3), 1e-6)),
+                    },
+                ),
+            )
 
 
 class TestPyROSSolveCardinalitySet(unittest.TestCase):
@@ -575,6 +740,14 @@ class TestPyROSSolveCartesianProductSet(unittest.TestCase):
         # that cause maximal violation of the inequality constraint
         self.assertAlmostEqual(results.final_objective_value, 5.5, places=6)
         self.assertAlmostEqual(m.x.value, 5.5, places=6)
+        np.testing.assert_allclose(results.worst_case_param_vals, [0] * len(m.q))
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=len(m.q), coeffs_dict={}
+            ),
+        )
 
     def test_solve_invalid_cartesian_product_set(self):
         """
@@ -636,6 +809,8 @@ class TestPyROSRobustInfeasible(unittest.TestCase):
         self.assertEqual(results.iterations, 1)
         # since x was not initialized
         self.assertEqual(results.final_objective_value, None)
+        self.assertIsNone(results.decision_rule)
+        self.assertIsNone(results.worst_case_param_vals)
 
 
 global_solver = "baron"
@@ -695,6 +870,14 @@ class RegressionTest(unittest.TestCase):
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_feasible,
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [2])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -722,6 +905,14 @@ class RegressionTest(unittest.TestCase):
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_feasible,
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [2])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -748,6 +939,14 @@ class RegressionTest(unittest.TestCase):
         self.assertTrue(
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_feasible,
+        )
+        np.testing.assert_allclose(results.worst_case_param_vals, [2])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
         )
 
     @unittest.skipUnless(ipopt_available, "IPOPT is not available.")
@@ -781,6 +980,14 @@ class RegressionTest(unittest.TestCase):
         )
         self.assertAlmostEqual(res.final_objective_value, 0)
         self.assertAlmostEqual(m.x.value, 0)
+        np.testing.assert_allclose(res.worst_case_param_vals, [0])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -823,6 +1030,14 @@ class RegressionTest(unittest.TestCase):
             0,
             msg="Robust infeasible model terminated in 0 iterations (nominal case).",
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available.")
     def test_terminate_with_max_iter(self):
@@ -854,6 +1069,8 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(res1.iterations, 1)
         self.assertAlmostEqual(res1.final_objective_value, 0)
         self.assertEqual(m.x.value, None)
+        self.assertIsNone(res1.worst_case_param_vals)
+        self.assertIsNone(res1.decision_rule)
 
         # should require only 2 iterations to solve,
         # so robust feasible solution expected
@@ -901,6 +1118,8 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.time_out,
             msg="Returned termination condition is not return time_out.",
         )
+        self.assertIsNone(results.worst_case_param_vals)
+        self.assertIsNone(results.decision_rule)
 
         # verify subsolver options are unchanged
         subsolvers = [local_subsolver, global_subsolver]
@@ -981,6 +1200,14 @@ class RegressionTest(unittest.TestCase):
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_feasible,
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [2])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         SolverFactory('baron').license_is_valid(),
@@ -1024,6 +1251,8 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.time_out,
             msg="Returned termination condition is not return time_out.",
         )
+        self.assertIsNone(results.worst_case_param_vals)
+        self.assertIsNone(results.decision_rule)
 
     @unittest.skipUnless(
         ipopt_available
@@ -1083,6 +1312,14 @@ class RegressionTest(unittest.TestCase):
                 msg=(
                     "Returned termination condition with local "
                     f"subsolver {idx + 1} of 2 is not robust_optimal."
+                ),
+            )
+            np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+            assert_decision_rules_equal(
+                self,
+                results.decision_rule,
+                PolynomialDecisionRule(
+                    num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
                 ),
             )
             self.assertEqual(
@@ -1194,6 +1431,8 @@ class RegressionTest(unittest.TestCase):
                 "test is not {pyrosTerminationCondition.subsolver_error}.",
             ),
         )
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -1240,6 +1479,8 @@ class RegressionTest(unittest.TestCase):
                 f"test is not {pyrosTerminationCondition.subsolver_error}."
             ),
         )
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT is not available.")
     @unittest.skipUnless(baron_license_is_valid, "BARON is not available and licensed.")
@@ -1296,6 +1537,8 @@ class RegressionTest(unittest.TestCase):
             res.pyros_termination_condition, pyrosTerminationCondition.subsolver_error
         )
         self.assertEqual(res.iterations, 1)
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT is not available.")
     @unittest.skipUnless(
@@ -1507,6 +1750,14 @@ class RegressionTest(unittest.TestCase):
                 "test is not {pyrosTerminationCondition.subsolver_error}.",
             ),
         )
+        np.testing.assert_allclose(res.worst_case_param_vals, [1])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -1550,6 +1801,14 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.robust_feasible,
             msg="Returned termination condition is not return robust_optimal.",
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -1586,6 +1845,14 @@ class RegressionTest(unittest.TestCase):
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_optimal,
             msg="Returned termination condition is not return robust_optimal.",
+        )
+        np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
         )
 
     @unittest.skipUnless(
@@ -1625,6 +1892,10 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.robust_optimal,
             msg="Returned termination condition is not return robust_optimal.",
         )
+        self.assertEqual(len(results.worst_case_param_vals), 1)
+        self.assertEqual(results.decision_rule.num_recourse_vars, 1)
+        self.assertEqual(results.decision_rule.num_uncertain_params, 1)
+        self.assertEqual(list(results.decision_rule.coeffs_dict.keys()), [0, 1, 2])
 
     @unittest.skipUnless(scip_available, "Global NLP solver is not available.")
     def test_coefficient_matching_solve(self):
@@ -1675,6 +1946,14 @@ class RegressionTest(unittest.TestCase):
             6.0394,
             2,
             msg="Incorrect objective function value.",
+        )
+        np.testing.assert_almost_equal(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
         )
 
     def build_mitsos_4_3(self):
@@ -1759,6 +2038,21 @@ class RegressionTest(unittest.TestCase):
                     f"subsolver {name} not as expected"
                 ),
             )
+            np.testing.assert_allclose(res.worst_case_param_vals, [0.5])
+            assert_decision_rules_equal(
+                self,
+                res.decision_rule,
+                PolynomialDecisionRule(
+                    num_recourse_vars=3,
+                    num_uncertain_params=1,
+                    coeffs_dict={
+                        0: (
+                            np.empty((1, 0)),
+                            np.array([[m.x1.value], [m.x2.value], [m.x3.value]]),
+                        )
+                    },
+                ),
+            )
 
     @unittest.skipUnless(
         scip_available and scip_license_is_valid, "SCIP is not available and licensed."
@@ -1816,6 +2110,15 @@ class RegressionTest(unittest.TestCase):
                     "not as expected"
                 ),
             )
+            np.testing.assert_allclose(res.worst_case_param_vals, [0.5])
+            self.assertEqual(
+                res.decision_rule.num_recourse_vars, len(partitioning["ssv"])
+            )
+            self.assertEqual(res.decision_rule.num_uncertain_params, 1)
+            self.assertEqual(
+                list(res.decision_rule.coeffs_dict.keys()),
+                [0] * (len(partitioning["ssv"]) > 0),
+            )
 
     @unittest.skipUnless(baron_available, "BARON is not available.")
     def test_coefficient_matching_robust_infeasible_proof_in_pyros(self):
@@ -1862,6 +2165,8 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(
             results.iterations, 0, msg="Number of PyROS iterations not as expected."
         )
+        self.assertIsNone(results.worst_case_param_vals)
+        self.assertIsNone(results.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available")
     def test_coefficient_matching_robust_infeasible_param_only_con(self):
@@ -1899,6 +2204,8 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(
             results.iterations, 0, msg="Number of PyROS iterations not as expected."
         )
+        self.assertIsNone(results.worst_case_param_vals)
+        self.assertIsNone(results.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available.")
     def test_coefficient_matching_nonlinear_expr(self):
@@ -1946,6 +2253,19 @@ class RegressionTest(unittest.TestCase):
             results.pyros_termination_condition,
             pyrosTerminationCondition.robust_feasible,
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=1,
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[1.0]])),
+                    1: ([[0]], [[0.0]]),
+                },
+            ),
+        )
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available.")
     def test_coefficient_matching_certain_param(self):
@@ -1984,6 +2304,14 @@ class RegressionTest(unittest.TestCase):
         self.assertAlmostEqual(first=results.final_objective_value, second=1, places=2)
         self.assertEqual(m.x1.value, 0)
         self.assertEqual(m.x2.value, 1)
+        np.testing.assert_allclose(results.worst_case_param_vals, [1, 1])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=2, coeffs_dict={}
+            ),
+        )
 
         results2 = pyros_solver.solve(
             model=m,
@@ -2006,6 +2334,8 @@ class RegressionTest(unittest.TestCase):
         )
         # robust infeasibility detected in coefficient matching
         self.assertEqual(results2.iterations, 0)
+        self.assertIsNone(results2.worst_case_param_vals)
+        self.assertIsNone(results2.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available.")
     def test_coefficient_matching_single_certain_param(self):
@@ -2037,6 +2367,14 @@ class RegressionTest(unittest.TestCase):
         self.assertAlmostEqual(res.final_objective_value, 2)
         self.assertAlmostEqual(m.x1.value, 1)
         self.assertAlmostEqual(m.x2.value, 1)
+        np.testing.assert_allclose(res.worst_case_param_vals, [1])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
         res2 = pyros_solver.solve(
             model=m,
@@ -2052,6 +2390,8 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.robust_infeasible,
         )
         self.assertEqual(res2.iterations, 1)
+        self.assertIsNone(res2.worst_case_param_vals)
+        self.assertIsNone(res2.decision_rule)
 
         # when q constrained to 0, still robust infeasible,
         # as the equality constraint fixes x2 to 0 (out of bounds)
@@ -2070,6 +2410,8 @@ class RegressionTest(unittest.TestCase):
             pyrosTerminationCondition.robust_infeasible,
         )
         self.assertEqual(res3.iterations, 1)
+        self.assertIsNone(res3.worst_case_param_vals)
+        self.assertIsNone(res3.decision_rule)
 
     @unittest.skipUnless(scip_available, "Global NLP solver is not available.")
     def test_coefficient_matching_singleton_set(self):
@@ -2117,6 +2459,14 @@ class RegressionTest(unittest.TestCase):
             places=2,
             msg="Incorrect objective function value.",
         )
+        np.testing.assert_allclose(results.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
         results2 = pyros_solver.solve(
             model=m,
@@ -2137,6 +2487,8 @@ class RegressionTest(unittest.TestCase):
         )
         self.assertEqual(results2.iterations, 0)
         self.assertEqual(results2.final_objective_value, None)
+        self.assertIsNone(results2.worst_case_param_vals)
+        self.assertIsNone(results2.decision_rule)
 
     @unittest.skipUnless(ipopt_available, "IPOPT not available")
     def test_pyros_certain_params_ipopt_degrees_of_freedom(self):
@@ -2189,6 +2541,18 @@ class RegressionTest(unittest.TestCase):
             places=2,
         )
         self.assertEqual(m.x.value, 1)
+        np.testing.assert_allclose(
+            results.worst_case_param_vals, [2] + [1] * (num_uncertain_params - 1)
+        )
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0,
+                num_uncertain_params=num_uncertain_params,
+                coeffs_dict={},
+            ),
+        )
 
     @parameterized.expand([[True, 1], [True, 2], [False, 1], [False, 2]])
     def test_two_stage_set_nonstatic_dr_robust_opt(self, use_discrete_set, dr_order):
@@ -2241,6 +2605,24 @@ class RegressionTest(unittest.TestCase):
         self.assertAlmostEqual(res.final_objective_value, 4, places=4)
         self.assertAlmostEqual(m.x.value, 2, places=4)
         self.assertAlmostEqual(m.z.value, 2, places=4)
+        np.testing.assert_allclose(res.worst_case_param_vals, [2])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=1,
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[0]])),
+                    1: (np.array([[0]]), np.array([[1]])),
+                    **(
+                        {2: (np.array([[0, 0]]), np.array([[0]]))}
+                        if dr_order == 2
+                        else {}
+                    ),
+                },
+            ),
+        )
 
     @unittest.skipUnless(baron_available, "BARON is not available.")
     def test_pyros_discrete_intersection(self):
@@ -2287,6 +2669,14 @@ class RegressionTest(unittest.TestCase):
         self.assertAlmostEqual(res.final_objective_value, 2)
         self.assertAlmostEqual(m.x1.value, 1)
         self.assertAlmostEqual(m.x2.value, 1)
+        np.testing.assert_allclose(res.worst_case_param_vals, [0.5, 0.5])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=2, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(ipopt_available, "IPOPT is not available.")
     def test_pyros_intersection_aux_vars(self):
@@ -2329,6 +2719,65 @@ class RegressionTest(unittest.TestCase):
         self.assertAlmostEqual(res.final_objective_value, 2, places=5)
         self.assertAlmostEqual(m.x1.value, 1)
         self.assertAlmostEqual(m.x2.value, 1)
+        np.testing.assert_allclose(res.worst_case_param_vals, [0.5, 0.5])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=2, coeffs_dict={}
+            ),
+        )
+
+    @unittest.skipUnless(ipopt_available, "IPOPT is not available.")
+    def test_pyros_dr_interface_ordering(self):
+        """
+        Test PyROS DR interface returns coefficients in expected order.
+        """
+        m = ConcreteModel()
+        m.q1 = Param(initialize=0.5, mutable=True)
+        m.q2 = Param(initialize=0.5, mutable=True)
+        m.x1 = Var(bounds=[1, 1])
+        m.x2 = Var(bounds=[m.q1, m.q1])
+        x3_bound_expr = 3 + m.q1 * m.q2
+        m.x3 = Var(bounds=[x3_bound_expr, x3_bound_expr])
+        m.obj = Objective(expr=m.x1 + m.x2 + m.x3 + m.q2)
+        res = SolverFactory("pyros").solve(
+            model=m,
+            first_stage_variables=[],
+            second_stage_variables=[m.x1, m.x2, m.x3],
+            uncertain_params=[m.q1, m.q2],
+            uncertainty_set=BoxSet([[0, 1]] * 2),
+            local_solver="ipopt",
+            global_solver="ipopt",
+            decision_rule_order=2,
+        )
+        self.assertEqual(
+            res.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
+        )
+        self.assertEqual(m.x1.value, 1)
+        self.assertAlmostEqual(m.x2.value, 0.5)  # nominal realization
+        self.assertAlmostEqual(m.x3.value, 3.25)
+        # nominal objective
+        self.assertAlmostEqual(res.final_objective_value, 5.25)
+        # test DR coefficients: easily inferred from the
+        # variable bound expressions
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0.5, 0.5])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=3,
+                num_uncertain_params=2,
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[1], [0], [3]])),
+                    1: (np.array([[0], [1]]), np.array([[0, 0], [1, 0], [0, 0]])),
+                    2: (
+                        np.array([[0, 0], [0, 1], [1, 1]]),
+                        np.array([[0, 0, 0], [0, 0, 0], [0, 1, 0]]),
+                    ),
+                },
+            ),
+        )
 
 
 @unittest.skipUnless(ipopt_available, "IPOPT not available.")
@@ -2374,6 +2823,16 @@ class TestPyROSSeparationPriorityOrder(unittest.TestCase):
         # z is essentially fixed due to the equality,
         # and x not involved in any constraints, so:
         self.assertEqual(res.iterations, 1)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=1,
+                coeffs_dict={0: (np.empty((1, 0)), np.array([[0]]))},
+            ),
+        )
 
     def test_priority_nominal_only_var_bounds(self):
         m = ConcreteModel()
@@ -2408,6 +2867,14 @@ class TestPyROSSeparationPriorityOrder(unittest.TestCase):
         # epigraph constraint is separated (due to worst-case focus),
         # need only one more iteration to achieve robustness
         self.assertEqual(res.iterations, 2)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [1])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     def test_priority_nominal_only_ineq(self):
         m = ConcreteModel()
@@ -2440,6 +2907,14 @@ class TestPyROSSeparationPriorityOrder(unittest.TestCase):
         )
         self.assertEqual(m.x.value, -2)
         self.assertEqual(m.y.value, 1)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [1])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     def test_priority_skip_all_separation(self):
         m = build_leyffer_two_cons()
@@ -2481,6 +2956,19 @@ class TestPyROSSeparationPriorityOrder(unittest.TestCase):
         self.assertAlmostEqual(m.x3.value, m_det.x3.value, places=4)
         self.assertAlmostEqual(value(m.obj), value(m_det.obj), places=4)
         self.assertAlmostEqual(res.final_objective_value, value(m_det.obj), places=4)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [1.125])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=1,
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[m.x2.value]])),
+                    1: (np.array([[0]]), np.array([[0]])),
+                },
+            ),
+        )
 
     def test_priority_order_invariant(self):
         m = build_leyffer_two_cons()
@@ -2532,6 +3020,10 @@ class TestPyROSSeparationPriorityOrder(unittest.TestCase):
         self.assertEqual(m.x1.value, m2.x1.value)
         self.assertEqual(m.x2.value, m2.x2.value)
         self.assertEqual(m.x3.value, m2.x3.value)
+        np.testing.assert_almost_equal(
+            res1.worst_case_param_vals, res2.worst_case_param_vals
+        )
+        assert_decision_rules_equal(self, res1.decision_rule, res2.decision_rule)
 
 
 @unittest.skipUnless(baron_available, "BARON not available")
@@ -2602,6 +3094,14 @@ class TestReformulateSecondStageEqualitiesDiscrete(unittest.TestCase):
         self.assertAlmostEqual(m.x[0].value, 0, places=4)
         self.assertAlmostEqual(m.x[1].value, 0, places=4)
         self.assertAlmostEqual(m.x[2].value, 0, places=4)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0] * len(m.q))
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=len(m.q), coeffs_dict={}
+            ),
+        )
 
     def test_single_stage_discrete_set_rank2(self):
         m = self.build_single_stage_model()
@@ -2632,6 +3132,14 @@ class TestReformulateSecondStageEqualitiesDiscrete(unittest.TestCase):
         self.assertAlmostEqual(m.x[0].value, 5 / 4, places=4)
         self.assertAlmostEqual(m.x[1].value, -2, places=4)
         self.assertAlmostEqual(m.x[2].value, 3 / 4, places=4)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0] * len(m.q))
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=len(m.q), coeffs_dict={}
+            ),
+        )
 
     def test_single_stage_discrete_set_rank1(self):
         m = self.build_single_stage_model()
@@ -2659,6 +3167,14 @@ class TestReformulateSecondStageEqualitiesDiscrete(unittest.TestCase):
         # subject to these scenarios, the optimal solution is non-unique,
         # but should satisfy this check
         self.assertAlmostEqual(m.x[1].value, -2, places=4)
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0] * len(m.q))
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=len(m.q), coeffs_dict={}
+            ),
+        )
 
     def test_two_stage_discrete_set_rank2_affine_dr(self):
         m = self.build_two_stage_model()
@@ -2684,6 +3200,20 @@ class TestReformulateSecondStageEqualitiesDiscrete(unittest.TestCase):
         self.assertAlmostEqual(res.final_objective_value, 2, places=4)
         self.assertAlmostEqual(m.x.value, 4, places=4)
         self.assertAlmostEqual(m.z.value, -2, places=4)
+        np.testing.assert_allclose(res.worst_case_param_vals, [2])
+        # unique optimal decision rule
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=len(m.q),
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[-10 / 3]])),
+                    1: (np.array([[0]]), np.array([[2 / 3]])),
+                },
+            ),
+        )
 
     def test_two_stage_discrete_set_fullrank_affine_dr(self):
         m = self.build_two_stage_model()
@@ -2712,6 +3242,20 @@ class TestReformulateSecondStageEqualitiesDiscrete(unittest.TestCase):
         # variables must be 0
         self.assertAlmostEqual(m.x.value, 0, places=4)
         self.assertAlmostEqual(m.z.value, 0, places=4)
+        np.testing.assert_allclose(res.worst_case_param_vals, [2])
+        # unique optimal decision rule
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=len(m.q),
+                coeffs_dict={
+                    0: (np.empty((1, 0)), np.array([[0]])),
+                    1: (np.array([[0]]), np.array([[0]])),
+                },
+            ),
+        )
 
 
 @unittest.skipUnless(ipopt_available, "IPOPT not available.")
@@ -2842,6 +3386,16 @@ class TestPyROSVarsAsUncertainParams(unittest.TestCase):
         self.assertEqual(
             res1.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
         )
+        np.testing.assert_almost_equal(
+            res1.worst_case_param_vals, res1.config.nominal_uncertain_param_vals
+        )
+        assert_decision_rules_equal(
+            self,
+            res1.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=2, coeffs_dict={}
+            ),
+        )
 
         for model, adverb in zip([mdl2, mdl3], ["explicitly", "by bounds"]):
             res = pyros_solver.solve(
@@ -2880,6 +3434,10 @@ class TestPyROSVarsAsUncertainParams(unittest.TestCase):
                     f"when uncertain parameter is a Var fixed {adverb}."
                 ),
             )
+            np.testing.assert_almost_equal(
+                res1.worst_case_param_vals, res.worst_case_param_vals
+            )
+            assert_decision_rules_equal(self, res1.decision_rule, res.decision_rule)
 
 
 @unittest.skipUnless(scip_available, "Global NLP solver is not available.")
@@ -4173,6 +4731,8 @@ class TestPyROSResolveKwargs(unittest.TestCase):
         self.assertEqual(
             results.iterations, 1, msg="Number of iterations not as expected"
         )
+        self.assertIsNone(results.worst_case_param_vals)
+        self.assertIsNone(results.decision_rule)
 
         # check config resolved as expected
         config = results.config
@@ -4267,6 +4827,8 @@ class TestPyROSSubproblemWriter(unittest.TestCase):
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.subsolver_error
         )
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
     @unittest.skipUnless(baron_available, "BARON not available.")
     def test_pyros_write_separation_problem(self):
@@ -4312,6 +4874,8 @@ class TestPyROSSubproblemWriter(unittest.TestCase):
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.subsolver_error
         )
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
 
 class ZeroDimensionalSet(UncertaintySet):
@@ -4397,6 +4961,10 @@ class TestPyROSNoVarsParams(unittest.TestCase):
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
         )
+        np.testing.assert_equal(res.worst_case_param_vals, [])
+        assert_decision_rules_equal(
+            self, res.decision_rule, PolynomialDecisionRule(0, 0, {})
+        )
 
     @parameterized.expand([[True], [False]])
     @unittest.skipUnless(ipopt_available, "IPOPT is not available")
@@ -4444,6 +5012,10 @@ class TestPyROSNoVarsParams(unittest.TestCase):
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
         )
+        np.testing.assert_equal(res.worst_case_param_vals, [1])
+        assert_decision_rules_equal(
+            self, res.decision_rule, PolynomialDecisionRule(0, 1, {})
+        )
 
     @parameterized.expand([[True], [False]])
     @unittest.skipUnless(ipopt_available, "IPOPT is not available")
@@ -4486,6 +5058,14 @@ class TestPyROSNoVarsParams(unittest.TestCase):
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
         )
+        np.testing.assert_almost_equal(res.worst_case_param_vals, [0.5])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=len(mdl.q), coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(ipopt_available, "IPOPT is not available")
     def test_pyros_no_uncertain_params(self):
@@ -4522,6 +5102,16 @@ class TestPyROSNoVarsParams(unittest.TestCase):
         self.assertAlmostEqual(m.y.value, 1)
         self.assertEqual(
             res.pyros_termination_condition, pyrosTerminationCondition.robust_feasible
+        )
+        np.testing.assert_equal(res.worst_case_param_vals, [])
+        assert_decision_rules_equal(
+            self,
+            res.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=0,
+                coeffs_dict={0: (np.empty((1, 0)), np.array([[1]]))},
+            ),
         )
 
 
@@ -4946,6 +5536,8 @@ class TestPyROSSolverAdvancedValidation(unittest.TestCase):
             res.pyros_termination_condition, pyrosTerminationCondition.robust_infeasible
         )
         self.assertEqual(res.iterations, 2)
+        self.assertIsNone(res.worst_case_param_vals)
+        self.assertIsNone(res.decision_rule)
 
 
 @unittest.skipUnless(ipopt_available, "IPOPT not available.")
