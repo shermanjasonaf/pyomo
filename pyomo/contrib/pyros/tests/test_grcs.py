@@ -1081,6 +1081,14 @@ class RegressionTest(unittest.TestCase):
         self.assertEqual(res2.iterations, 2)
         self.assertAlmostEqual(res2.final_objective_value, 1)
         self.assertAlmostEqual(m.x.value, 1)
+        self.assertEqual(res2.worst_case_param_vals, [0])
+        assert_decision_rules_equal(
+            self,
+            res2.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=0, num_uncertain_params=1, coeffs_dict={}
+            ),
+        )
 
     @unittest.skipUnless(
         baron_license_is_valid, "Global NLP solver is not available and licensed."
@@ -2111,13 +2119,23 @@ class RegressionTest(unittest.TestCase):
                 ),
             )
             np.testing.assert_allclose(res.worst_case_param_vals, [0.5])
-            self.assertEqual(
-                res.decision_rule.num_recourse_vars, len(partitioning["ssv"])
-            )
-            self.assertEqual(res.decision_rule.num_uncertain_params, 1)
-            self.assertEqual(
-                list(res.decision_rule.coeffs_dict.keys()),
-                [0] * (len(partitioning["ssv"]) > 0),
+            assert_decision_rules_equal(
+                self,
+                res.decision_rule,
+                PolynomialDecisionRule(
+                    num_recourse_vars=len(partitioning["ssv"]),
+                    num_uncertain_params=1,
+                    coeffs_dict=(
+                        {
+                            0: (
+                                np.zeros((1, 0)),
+                                [[var.value] for var in partitioning["ssv"]],
+                            )
+                        }
+                        if partitioning["ssv"]
+                        else {}
+                    ),
+                ),
             )
 
     @unittest.skipUnless(baron_available, "BARON is not available.")
@@ -3664,6 +3682,14 @@ class testModelMultipleObjectives(unittest.TestCase):
                 "of equivalent maximization objective."
             ),
         )
+        self.assertEqual(
+            res.pyros_termination_condition, max_obj_res.pyros_termination_condition
+        )
+        self.assertEqual(res.iterations, max_obj_res.iterations)
+        np.testing.assert_almost_equal(
+            res.worst_case_param_vals, max_obj_res.worst_case_param_vals
+        )
+        assert_decision_rules_equal(self, res.decision_rule, max_obj_res.decision_rule)
 
 
 class TestAvoidUnitConsistencyChecks(unittest.TestCase):
@@ -3722,6 +3748,19 @@ class TestAvoidUnitConsistencyChecks(unittest.TestCase):
         #       y = 1 + (-2) + 0 = -1
         #       due to the equality constraint
         self.assertAlmostEqual(m.y.value, -1)
+        np.testing.assert_almost_equal(results.worst_case_param_vals, [0])
+        assert_decision_rules_equal(
+            self,
+            results.decision_rule,
+            PolynomialDecisionRule(
+                num_recourse_vars=1,
+                num_uncertain_params=1,
+                coeffs_dict={
+                    0: (np.zeros((1, 0)), np.array([[-2]])),
+                    1: (np.zeros((1, 1)), np.array([[0]])),
+                },
+            ),
+        )
 
 
 class TestSubsolverTiming(unittest.TestCase):
