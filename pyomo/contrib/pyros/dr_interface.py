@@ -116,16 +116,15 @@ class PolynomialDecisionRule:
     @property
     def coeffs_dict(self):
         """
-        dict[int, (numpy.ndarray, numpy.ndarray)] : Each entry maps
-        a monomial degree `d` to two 2D arrays.
+        dict[int, (numpy.ndarray, numpy.ndarray)] : Each entry
+        maps a monomial degree `d` to a 2-tuple of 2D ndarrays.
         Let `K_d` be the number of combinations, with replacement,
-        of `d` of the ``self.num_unc_params`` uncertain parameters.
-        The first array is an array of shape
-        (`K_d`, `d`) containing positional indices of uncertain
+        of `d` of the ``num_unc_params`` uncertain parameters.
+        The first array is of shape (`K_d`, `d`) and contains
+        positional indices of uncertain
         parameters involved in the monomials.
-        The second array is an array of shape
-        (``self.num_recourse_vars``, `K_d`) containing the
-        monomial coefficients.
+        The second array is of shape (``num_recourse_vars``, `K_d`)
+        and contains the coefficients.
         """
         return self._coeffs_dict
 
