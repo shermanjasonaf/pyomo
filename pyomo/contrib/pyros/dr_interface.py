@@ -52,14 +52,43 @@ class PolynomialDecisionRule:
         self._num_uncertain_params = num_uncertain_params
         self._coeffs_dict = {}
         for deg, (idxs, coef) in coeffs_dict.items():
-            monomial_idx_combos = np.array(
-                list(it.combinations_with_replacement(range(num_uncertain_params), deg))
-            )
-            if not np.all(np.unique(idxs, axis=0) == monomial_idx_combos):
-                raise ValueError
+            if num_uncertain_params == 0 and deg > 0:
+                # get right shape when there are no parameters
+                monomial_idx_combos = np.zeros((num_uncertain_params, deg))
+            else:
+                monomial_idx_combos = np.array(
+                    list(
+                        it.combinations_with_replacement(
+                            range(num_uncertain_params), deg
+                        )
+                    )
+                )
+            if not np.array_equal(idxs, monomial_idx_combos):
+                raise ValueError(
+                    "Uncertain parameter positional indices for monomials "
+                    f"of degree {deg} do not match expected combinations. "
+                    f"for a decision rule with {num_recourse_vars} recourse variables "
+                    f"and {num_uncertain_params} uncertain parameters. "
+                    f"Expected: {monomial_idx_combos!r} (shape {monomial_idx_combos.shape}), "
+                    f"Got: {idxs!r} (shape {idxs.shape})"
+                )
             if coef.shape != (num_recourse_vars, len(monomial_idx_combos)):
-                raise ValueError
-            self._coeffs_dict[deg] = (idxs.copy(), coef.copy())
+                raise ValueError(
+                    f"Shape of coefficients array for degree {deg} "
+                    f"for a decision rule with {num_recourse_vars} "
+                    "recourse variables "
+                    f"and {num_uncertain_params} uncertain parameters "
+                    f"should be {(num_recourse_vars, len(monomial_idx_combos))} "
+                    f"(got: {coef.shape})"
+                )
+            self._coeffs_dict[deg] = (np.array(idxs, dtype=int), np.array(coef))
+
+        # can't have empty dict if there are recourse variables to evaluate
+        if num_recourse_vars > 0 and not self._coeffs_dict:
+            raise ValueError(
+                f"Coefficients dict for decision rule with {num_recourse_vars} "
+                "recourse variables cannot be empty."
+            )
 
     @property
     def coeffs_dict(self):
@@ -95,14 +124,15 @@ class PolynomialDecisionRule:
 
     def evaluate(self, uncertain_param_values):
         """
-        Evaluate decision rules for a given uncertain parameter
-        realization.
+        Evaluate decision rules, i.e., compute recourse variable
+        values given uncertain parameter values.
 
         Parameters
         ----------
-        values_arr : (..., ``self.num_uncertain_params``) array_like
-            Uncertain parameter realizations at which to evaluate the
-            decision rules.
+        uncertain_param_values : array_like of numbers.Real
+            Numerical values of the uncertain parameter realization(s)
+            at which to evaluate the decision rules.
+            Should be of shape ``(..., self.num_uncertain_params)``.
 
         Returns
         -------
@@ -111,7 +141,15 @@ class PolynomialDecisionRule:
         """
         values_arr = np.array(uncertain_param_values)
         if values_arr.shape[-1] != self.num_uncertain_params:
-            raise ValueError
+            raise ValueError(
+                f"Input uncertain parameter values should have "
+                f"{self.num_uncertain_params} entries along the last axis "
+                "to match the recourse policy's number of uncertain parameters. "
+                f"Input was cast to an array of shape {values_arr.shape}, "
+                f"so there are {values_arr.shape[-1]} entries along the last axis."
+            )
+        # zeros array enforces correct return shape
+        # in case coeffs dict is empty
         return np.zeros((*values_arr.shape[:-1], self.num_recourse_vars)) + sum(
             (
                 np.broadcast_to(
@@ -132,7 +170,7 @@ class PolynomialDecisionRule:
         ----------
         uncertain_params : array_like of VarData or ParamData
             Uncertain parameter modeling objects to use
-            for monomials of the decision rule polynomial.
+            for terms of the decision rule polynomial.
             Should be castable to an array of shape
             (``self.num_uncertain_params``,).
 
@@ -143,7 +181,12 @@ class PolynomialDecisionRule:
             ``self.num_recourse_vars``.
         """
         if len(uncertain_params) != self.num_uncertain_params:
-            raise ValueError
+            raise ValueError(
+                f"Argument `uncertain_params` should be of length "
+                f"{self.num_uncertain_params} "
+                "to match the decision rule's number of uncertain parameters; "
+                f"got value of length {len(uncertain_params)}."
+            )
         params_arr = np.array(uncertain_params)  # facilitate indexing
         expr_terms = [[] for _ in range(self.num_recourse_vars)]
         for deg, (idxs, coeffs) in self.coeffs_dict.items():

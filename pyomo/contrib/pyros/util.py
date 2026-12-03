@@ -3231,6 +3231,8 @@ def load_final_solution(model_data, master_soln, original_user_var_partitioning)
         (inclusive).
         If there are no second-stage variables, then an empty dict
         is returned.
+        If there are no uncertain parameters, then the decision
+        rules are static, so only degree 0 coefficients are returned.
     worst_case_param_vals : None or numpy.ndarray of float
         If ``config.objective_focus`` is ``ObjectiveType.worst_case``,
         then this value is set to the parameter realization
@@ -3296,16 +3298,30 @@ def assemble_final_dr_coefficients(working_model, config):
         (inclusive).
         If there are no second-stage variables, then an empty dict
         is returned.
+        If there are no uncertain parameters, then the decision
+        rules are static, so only degree 0 coefficients are returned.
     """
     second_stage_vars_set = ComponentSet(
         working_model.user_var_partitioning.second_stage_variables
     )
     if not second_stage_vars_set:
+        # no decision rules
         return {}
+
     effective_second_stage_vars_set = ComponentSet(
         working_model.effective_var_partitioning.second_stage_variables
     )
     uncertain_params_set = ComponentSet(working_model.uncertain_params)
+    if not uncertain_params_set:
+        # static decision rules
+        second_stage_vars = working_model.user_var_partitioning.second_stage_variables
+        return {
+            0: (
+                np.empty((1, 0), dtype=int),
+                np.array([[ss_var.value] for ss_var in second_stage_vars]),
+            )
+        }
+
     num_second_stage_vars = len(second_stage_vars_set)
     num_uncertain_params = len(uncertain_params_set)
 
