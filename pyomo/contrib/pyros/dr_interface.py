@@ -20,10 +20,15 @@ from pyomo.core.util import prod
 
 class PolynomialDecisionRule:
     """
-    Interface to a polynomial decision rule (recourse policy)
+    A representation of a polynomial decision rule (recourse policy)
     approximation for evaluating the recourse variables
     of a robust optimization problem as a function of the problem's
     uncertain parameters.
+
+    This object does not store (references to) Pyomo modeling
+    objects that represent the recourse variables or uncertain
+    parameters. It is merely a container for the decision rule's
+    polynomial coefficient values.
 
     Parameters
     ----------
@@ -33,25 +38,41 @@ class PolynomialDecisionRule:
     num_uncertain_params : int
         Number of uncertain parameters involved in the
         decision rule.
-    coeffs_dict : dict[int, (numpy.ndarray, numpy.ndarray)]
-        Each entry maps a monomial degree `d` to two 2D arrays.
+    coeffs_dict : dict
+        Each entry maps a monomial degree `d` (integer type)
+        to a 2-tuple of 2D NumPy ndarrays.
         Let `K_d` be the number of combinations, with replacement,
         of `d` of the ``num_unc_params`` uncertain parameters.
-        The first array is an array of shape
-        (`K_d`, `d`) containing positional indices of uncertain
+        The first array is of shape (`K_d`, `d`) and contains
+        positional indices of uncertain
         parameters involved in the monomials.
-        The second array is an array of shape
-        (``num_recourse_vars``, `K_d`) containing the
-        monomial coefficients.
+        The second array is of shape (``num_recourse_vars``, `K_d`)
+        and contains the coefficients.
         At construction, the dict and arrays are copied.
     """
 
     def __init__(self, num_recourse_vars, num_uncertain_params, coeffs_dict):
         """Initialize self (see class docstring)."""
+        if not isinstance(num_recourse_vars, (int, np.integer)):
+            raise TypeError(
+                f"Argument `{num_recourse_vars=}` is not of integer type "
+                f"(got type: {type(num_recourse_vars).__name__!r})"
+            )
+        if not isinstance(num_uncertain_params, (int, np.integer)):
+            raise TypeError(
+                f"Argument `{num_uncertain_params=}` is not of integer type "
+                f"(got type: {type(num_uncertain_params).__name__!r})"
+            )
         self._num_recourse_vars = num_recourse_vars
         self._num_uncertain_params = num_uncertain_params
         self._coeffs_dict = {}
         for deg, (idxs, coef) in coeffs_dict.items():
+            if not isinstance(deg, (int, np.integer)):
+                raise TypeError(
+                    f"Key {deg} of argument `coeffs_dict` is "
+                    "not of an acceptable integer type "
+                    f"(got type: {type(deg).__name__})."
+                )
             idxs_arr = np.array(idxs, dtype=int)
             coef_arr = np.array(coef)
             if num_uncertain_params == 0 and deg > 0:

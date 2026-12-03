@@ -36,6 +36,28 @@ class TestConstructor(unittest.TestCase):
                 num_recourse_vars=2, num_uncertain_params=3, coeffs_dict={}
             )
 
+    def test_constructor_arg_types(self):
+        exc_str = r"Argument `num_recourse_vars=2.0`.*integer type.*got type:.*float"
+        with self.assertRaisesRegex(TypeError, exc_str):
+            PolynomialDecisionRule(
+                num_recourse_vars=2.0,
+                num_uncertain_params=3,
+                coeffs_dict={0.0: (np.array([[]]), np.array([[1.0, 1.5]]))},
+            )
+        exc_str = r"Argument `num_uncertain_params='3.0'`.*integer type.*got type:.*str"
+        with self.assertRaisesRegex(TypeError, exc_str):
+            PolynomialDecisionRule(
+                num_recourse_vars=2,
+                num_uncertain_params="3.0",
+                coeffs_dict={0.0: (np.array([[]]), np.array([[1.0, 1.5]]))},
+            )
+        with self.assertRaisesRegex(TypeError, r"Key.*0.0.*acceptable integer type"):
+            PolynomialDecisionRule(
+                num_recourse_vars=2,
+                num_uncertain_params=3,
+                coeffs_dict={0.0: (np.array([[]]), np.array([[1.0, 1.5]]))},
+            )
+
     def test_constructor_degree_0(self):
         dri = PolynomialDecisionRule(
             num_recourse_vars=2,

@@ -3218,21 +3218,21 @@ def load_final_solution(model_data, master_soln, original_user_var_partitioning)
     Returns
     -------
     dr_coeffs_dict : None or dict[int, (numpy.ndarray, numpy.ndarray)]
-        Each entry maps a monomial degree `d` to two 2D arrays.
+        Each entry maps a monomial degree `d` (integer type)
+        to a 2-tuple of 2D NumPy ndarrays.
         Let `K_d` be the number of combinations, with replacement,
         of `d` of the ``num_unc_params`` uncertain parameters.
-        The first array is an array of shape
-        (`K_d`, `d`) containing positional indices of uncertain
+        The first array is of shape (`K_d`, `d`) and contains
+        positional indices of uncertain
         parameters involved in the monomials.
-        The second array is an array of shape
-        (``num_recourse_vars``, `K_d`) containing the
-        monomial coefficients.
-        Here `d` ranges from 0 to ``config.decision_rule_order``
-        (inclusive).
+        The second array is of shape (``num_recourse_vars``, `K_d`)
+        and contains the coefficients.
         If there are no second-stage variables, then an empty dict
         is returned.
         If there are no uncertain parameters, then the decision
         rules are static, so only degree 0 coefficients are returned.
+        Otherwise, `d` ranges from 0 to ``config.decision_rule_order``
+        (inclusive).
     worst_case_param_vals : None or numpy.ndarray of float
         If ``config.objective_focus`` is ``ObjectiveType.worst_case``,
         then this value is set to the parameter realization
@@ -3285,21 +3285,21 @@ def assemble_final_dr_coefficients(working_model, config):
     Returns
     -------
     dr_coeffs_dict : None or dict[int, (numpy.ndarray, numpy.ndarray)]
-        Each entry maps a monomial degree `d` to two 2D arrays.
+        Each entry maps a monomial degree `d` (integer type)
+        to a 2-tuple of 2D NumPy ndarrays.
         Let `K_d` be the number of combinations, with replacement,
         of `d` of the ``num_unc_params`` uncertain parameters.
-        The first array is an array of shape
-        (`K_d`, `d`) containing positional indices of uncertain
+        The first array is of shape (`K_d`, `d`) and contains
+        positional indices of uncertain
         parameters involved in the monomials.
-        The second array is an array of shape
-        (``num_recourse_vars``, `K_d`) containing the
-        monomial coefficients.
-        Here `d` ranges from 0 to ``config.decision_rule_order``
-        (inclusive).
+        The second array is of shape (``num_recourse_vars``, `K_d`)
+        and contains the coefficients.
         If there are no second-stage variables, then an empty dict
         is returned.
         If there are no uncertain parameters, then the decision
         rules are static, so only degree 0 coefficients are returned.
+        Otherwise, `d` ranges from 0 to ``config.decision_rule_order``
+        (inclusive).
     """
     second_stage_vars_set = ComponentSet(
         working_model.user_var_partitioning.second_stage_variables
