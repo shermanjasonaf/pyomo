@@ -52,6 +52,8 @@ class PolynomialDecisionRule:
         self._num_uncertain_params = num_uncertain_params
         self._coeffs_dict = {}
         for deg, (idxs, coef) in coeffs_dict.items():
+            idxs_arr = np.array(idxs, dtype=int)
+            coef_arr = np.array(coef)
             if num_uncertain_params == 0 and deg > 0:
                 # get right shape when there are no parameters
                 monomial_idx_combos = np.zeros((num_uncertain_params, deg))
@@ -63,7 +65,7 @@ class PolynomialDecisionRule:
                         )
                     )
                 )
-            if not np.array_equal(idxs, monomial_idx_combos):
+            if not np.array_equal(idxs_arr, monomial_idx_combos):
                 raise ValueError(
                     "Uncertain parameter positional indices for monomials "
                     f"of degree {deg} do not match expected combinations. "
@@ -72,16 +74,16 @@ class PolynomialDecisionRule:
                     f"Expected: {monomial_idx_combos!r} (shape {monomial_idx_combos.shape}), "
                     f"Got: {idxs!r} (shape {idxs.shape})"
                 )
-            if coef.shape != (num_recourse_vars, len(monomial_idx_combos)):
+            if coef_arr.shape != (num_recourse_vars, len(monomial_idx_combos)):
                 raise ValueError(
                     f"Shape of coefficients array for degree {deg} "
                     f"for a decision rule with {num_recourse_vars} "
                     "recourse variables "
                     f"and {num_uncertain_params} uncertain parameters "
                     f"should be {(num_recourse_vars, len(monomial_idx_combos))} "
-                    f"(got: {coef.shape})"
+                    f"(got: {coef_arr.shape})"
                 )
-            self._coeffs_dict[deg] = (np.array(idxs, dtype=int), np.array(coef))
+            self._coeffs_dict[deg] = (idxs_arr, coef_arr)
 
         # can't have empty dict if there are recourse variables to evaluate
         if num_recourse_vars > 0 and not self._coeffs_dict:
