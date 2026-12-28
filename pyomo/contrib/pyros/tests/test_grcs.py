@@ -3327,6 +3327,128 @@ class TestSubsolverTiming(unittest.TestCase):
         )
 
 
+class TestMasterPostsolveDRAdjustment(unittest.TestCase):
+    """
+    Test subroutine for adjusting DR coefficient variables
+    with small absolute values after solution of the master problem.
+    """
+
+    def test_postsolve_adjustment(self):
+        m = ConcreteModel()
+        m.q1 = Param(initialize=0.5, mutable=True)
+        m.q2 = Param(initialize=0.5, mutable=True)
+        m.z1 = Var(bounds=(0, 2))
+        # since z2 has identical bounds, it's effectively first-stage
+        m.z2 = Var(bounds=(1, 1))
+        # coefficient matching of this constraint will make
+        # the static DR coefficient be equal to 1 and
+        # the DR coefficient for q2 be equal to 1e-8,
+        # which is small enough for the coefficient to be
+        # considered for adjustment to exactly zero
+        m.eq = Constraint(expr=m.z1 == 1 + 1e-8 * m.q2)
+        m.obj = Objective(expr=m.z1 + m.z2)
+        baron = SolverFactory(
+            "baron",
+            options={
+                # ensure subsolver tolerances allow DR variable
+                # adjustment to 0,
+                # so that coefficient matching constraint is satisfied
+                # up to tolerance even if DR coefficient is fixed to 0
+                "AbsConFeasTol": 1e-6,
+                "RelConFeasTol": 0,
+                "EpsA": 1e-6,
+                "EpsR": 0,
+            },
+        )
+        res = SolverFactory("pyros").solve(
+            model=m,
+            first_stage_variables=[],
+            second_stage_variables=[m.z1, m.z2],
+            uncertain_params=[m.q1, m.q2],
+            # note: this uncertainty set makes q2
+            #       the only effective uncertain parameter
+            uncertainty_set=BoxSet([[0.5, 0.5], [0.5, 1.0]]),
+            local_solver=baron,
+            global_solver=baron,
+            decision_rule_order=1,
+            objective_focus="worst_case",
+            solve_master_globally=True,
+            robust_feasibility_tolerance=1e-4,
+        )
+        self.assertEqual(
+            res.pyros_termination_condition, pyrosTerminationCondition.robust_optimal
+        )
+        # only one iteration needed: the postsolve DR adjustment
+        # makes both second-stage variables static, so the
+        # nominal objective is also worst-case
+        self.assertEqual(res.iterations, 1)
+        # this final objective is not exactly equal to z1 + z2
+        # values under the nominal parameter realization,
+        # since the DR for z1 was readjusted slightly
+        # (to a static DR) by the postsolve DR adjustment problem,
+        # after the master problem was solved.
+        # but the objective satisfies the master problem's epigraph
+        # constraint up to subsolver tolerances
+        self.assertAlmostEqual(res.final_objective_value, 2 + 5e-9, places=9)
+        # this value doesn't exactly match the static decision rule
+        # obtained by postsolve DR adjustment, but it satisfies the DR
+        # equation up to the subsolver's tolerances
+        self.assertAlmostEqual(m.z1.value, 1 + 5e-9, places=9)
+        self.assertAlmostEqual(m.z2.value, 1, places=9)
+
+    def test_postsolve_adjustment_infeas(self):
+        m = ConcreteModel()
+        m.q1 = Param(initialize=0.5, mutable=True)
+        m.q2 = Param(initialize=0.5, mutable=True)
+        m.z1 = Var(bounds=(0, 2))
+        # since z2 has identical bounds, it's effectively first-stage
+        m.z2 = Var(bounds=(1, 1))
+        m.z3 = Var(bounds=(0, 2))
+        # note: coefficient matching will make
+        #       the static DR coefficient be equal to 1 and
+        #       the DR coefficient for q2 be equal to 1e-8,
+        #       which is small enough for that DR coefficient
+        #       to be considered for adjustment to exactly 0
+        m.eq = Constraint(expr=m.z1 == 1 + 1e-8 * m.q2)
+        m.obj = Objective(expr=m.z1 + m.z2)
+        baron = SolverFactory(
+            "baron",
+            options={
+                # ensure subsolver tolerances are sensitive
+                # to DR adjustment and custom robust feasibility
+                # tolerance. note that all subproblems are LPs
+                "AbsConFeasTol": 1e-12,
+                "RelConFeasTol": 0,
+                "EpsA": 1e-10,
+                "EpsR": 0,
+            },
+        )
+        res = SolverFactory("pyros").solve(
+            model=m,
+            first_stage_variables=[],
+            second_stage_variables=[m.z1, m.z2, m.z3],
+            uncertain_params=[m.q1, m.q2],
+            # note: this uncertainty set makes q2
+            #       the only effective uncertain parameter
+            uncertainty_set=BoxSet([[0.5, 0.5], [0.5, 1.0]]),
+            local_solver=baron,
+            global_solver=baron,
+            decision_rule_order=1,
+            objective_focus="worst_case",
+            solve_master_globally=True,
+            # ensure robust feasibility tolerance is sensitive
+            # to DR adjustments
+            robust_feasibility_tolerance=1e-9,
+        )
+        self.assertEqual(
+            res.pyros_termination_condition, pyrosTerminationCondition.robust_optimal
+        )
+        self.assertEqual(res.iterations, 2)
+        self.assertAlmostEqual(res.final_objective_value, 2 + 1e-8, places=8)
+        self.assertAlmostEqual(m.z1.value, 1 + 1e-8, places=8)
+        self.assertAlmostEqual(m.z2.value, 1, places=8)
+
+
 class TestLogOriginalModelStatistics(unittest.TestCase):
     """
     Test logging of model statistics (before preprocessing).

@@ -11,8 +11,11 @@
 Functions for construction and solution of the PyROS master problem.
 """
 
+import math
+
 from pyomo.common.collections import ComponentMap, ComponentSet
 from pyomo.common.modeling import unique_component_name
+from pyomo.contrib.pyros.config import uncertain_param_validator
 from pyomo.core import TransformationFactory
 from pyomo.core.base import ConcreteModel, Block, Var, Objective, Constraint
 from pyomo.core.base.set_types import NonNegativeIntegers, NonNegativeReals
@@ -24,6 +27,7 @@ from pyomo.repn.standard_repn import generate_standard_repn
 from pyomo.contrib.pyros.solve_data import MasterResults
 from pyomo.contrib.pyros.util import (
     call_solver,
+    DR_ADJUSTMENT_MONOMIAL_ABS_VAL_TOL,
     DR_POLISHING_PARAM_PRODUCT_ZERO_TOL,
     enforce_dr_degree,
     get_all_first_stage_eq_cons,
@@ -575,6 +579,275 @@ def minimize_dr_vars(master_data):
     log_master_solve_results(polishing_model, config, results, desc="polished")
 
     return results, True
+
+
+def _adjust_small_dr_coefficients(
+    master_data,
+    ss_var_idx,
+    ss_var,
+    dr_adjustment_model,
+    param_to_idx_map,
+    dr_dep_eq_to_dr_var_map,
+    ss_var_to_unfixed_dr_var_map,
+    uncertain_param_abs_val_bounds,
+):
+    """
+    For a given second-stage variable, determine DR variables
+    participating in DR expression terms whose absolute values
+    are small enough for the DR variable to be considered
+    effectively zero.
+
+    If any such variables are found, check whether setting them to
+    zero and adjusting the other DR variables yields a decision
+    rule that satisfies the master model's DR-dependent
+    equality constraints up to the subsolver's tolerances.
+    If this check passes, adjust the master model's decision rule
+    accordingly.
+
+    Returns
+    -------
+    dr_coeffs_adjusted_to_zero : ComponentSet of VarData
+        The DR variables (of ``dr_adjustment_model``)
+        whose values were adjusted to zero.
+    """
+    config = master_data.config
+    solver = (
+        config.global_solver if config.solve_master_globally else config.local_solver
+    )
+    acceptable_term_conds = {tc.globallyOptimal, tc.optimal, tc.locallyOptimal}
+    master_model = master_data.master_model
+    nom_scenario_blk = dr_adjustment_model.scenarios[0, 0]
+
+    config.progress_logger.debug(
+        f"Checking DR coefficients to fix for second-stage variable "
+        f"{ss_var.name!r}..."
+    )
+
+    # compute maximum absolute values of the DR expression terms
+    unfixed_dr_coeffs = ss_var_to_unfixed_dr_var_map[ss_var]
+    unfixed_coeffs_to_monomial_vals_map = ComponentMap()
+    for dr_var in unfixed_dr_coeffs:
+        param_combo = nom_scenario_blk.dr_var_to_param_combo_map[dr_var]
+        param_combo_idx = [param_to_idx_map[param] for param in param_combo]
+        unfixed_coeffs_to_monomial_vals_map[dr_var] = math.prod(
+            [uncertain_param_abs_val_bounds[idx] for idx in param_combo_idx]
+            + [abs(dr_var.value)]
+        )
+
+    # find DR coefficients participating in DR expression terms
+    # whose maximum absolute values are smaller than
+    # the largest monomial by tolerance factor
+    max_abs_monomial_val = max(unfixed_coeffs_to_monomial_vals_map.values())
+    small_unfixed_dr_coeff_vals = ComponentMap()
+    if unfixed_coeffs_to_monomial_vals_map:
+        small_unfixed_dr_coeff_vals = ComponentMap(
+            (dr_var, dr_var.value)
+            for dr_var, monomial_abs_val in unfixed_coeffs_to_monomial_vals_map.items()
+            if dr_var.value != 0
+            and monomial_abs_val
+            <= DR_ADJUSTMENT_MONOMIAL_ABS_VAL_TOL * max_abs_monomial_val
+        )
+
+    config.progress_logger.debug(
+        f"Found {len(small_unfixed_dr_coeff_vals)} to fix "
+        "due to small absolute values."
+    )
+    if not small_unfixed_dr_coeff_vals:
+        return ComponentSet()
+
+    config.progress_logger.debug(
+        "Solving DR adjustment model to readjust the decision rule..."
+    )
+    small_unfixed_dr_coeff_vars_set = ComponentSet(small_unfixed_dr_coeff_vals)
+    for dr_var in unfixed_dr_coeffs:
+        if dr_var in small_unfixed_dr_coeff_vars_set:
+            # fix these small DR coefficients to absolute 0
+            # so that they don't cause numerical sensitivity
+            # later in the separation problems
+            dr_var.fix(0)
+        else:
+            dr_var.unfix()
+
+    # the above fixings might cause the DR-dependent
+    # equality constraints to be violated by more than
+    # the subsolver tolerances allow.
+    # so we use the subsolver to (slightly) readjust the
+    # values of the now unfixed DR variables to address that
+
+    # activate DR equations and first-stage equality
+    # constraints that depend on the DR variables
+    for scenario_blk in dr_adjustment_model.scenarios.values():
+        scenario_blk.second_stage.decision_rule_eqns[ss_var_idx].activate()
+    now_unfixed_dr_vars = (
+        ComponentSet(unfixed_dr_coeffs) - small_unfixed_dr_coeff_vars_set
+    )
+    for eq in nom_scenario_blk.first_stage.dr_dependent_equality_cons.values():
+        if ComponentSet(unfixed_dr_coeffs) & dr_dep_eq_to_dr_var_map[eq]:
+            # TODO: potential issue: what if there are
+            # DR-dependent equality constraints that depend
+            # on the DR coefficients that were just fixed
+            # but not on the unfixed DR coefficients?
+            # for such constraints:
+            # - we cannot tell whether they are satisfied
+            #   up to solver tolerances by the fixings,
+            #   so we need to keep them activated so the subsolver
+            #   can check.
+            # - if there are too many of these constraints,
+            #   might the subsolver raise an exception
+            #   (e.g., too few degrees of freedom)?
+            # maybe as a guard against this,
+            # we should forgo the entire process if
+            # there are more active equations than unfixed DR variables?
+            eq.activate()
+
+    # NOTE: no inequality constraint of the working model
+    #       explicitly depends on DR variables
+
+    # solve the model
+    results = call_solver(
+        model=dr_adjustment_model,
+        solver=solver,
+        config=config,
+        timing_obj=master_data.timing,
+        timer_name="main.dr_small_val_adjustment",
+        err_msg=(
+            f"Optimizer {solver!r} "
+            "encountered exception attempting to "
+            f"solve DR adjustment model for effective second-stage variable "
+            f"{ss_var.name!r} in "
+            f"iteration {master_data.iteration}"
+        ),
+    )
+
+    config.progress_logger.debug(f"Done solving. Results:\n {results.solver}. ")
+    if results.solver.termination_condition in acceptable_term_conds:
+        config.progress_logger.debug(
+            "Successfully solved DR adjustment model for "
+            f"second-stage variable {ss_var.name!r}. "
+            "Updating decision rule."
+        )
+        # update the master model solution
+        dr_adjustment_model.solutions.load_from(results)
+        dr_var_zip = zip(
+            master_model.scenarios[0, 0]
+            .first_stage.decision_rule_vars[ss_var_idx]
+            .values(),
+            nom_scenario_blk.first_stage.decision_rule_vars[ss_var_idx].values(),
+        )
+        for master_dr_var, dr_fixing_var in dr_var_zip:
+            master_dr_var.set_value(dr_fixing_var.value)
+        unfixed_dr_coeffs = now_unfixed_dr_vars
+        dr_coeffs_adjusted_to_zero = small_unfixed_dr_coeff_vars_set
+    else:
+        config.progress_logger.debug(
+            "Could not successfully solve "
+            f"DR adjustment model for second-stage variable {ss_var.name!r}. "
+            "Maintaining current decision rule for this variable."
+        )
+        # undo prospective DR variable update
+        for dr_var, val in small_unfixed_dr_coeff_vals.items():
+            dr_var.unfix()
+            dr_var.set_value(val)
+        dr_coeffs_adjusted_to_zero = ComponentSet()
+
+    # restore state of the DR adjustment model
+    for dr_var in unfixed_dr_coeffs:
+        dr_var.fix()
+    for eq in nom_scenario_blk.first_stage.dr_dependent_equality_cons.values():
+        eq.deactivate()
+    for scenario_blk in dr_adjustment_model.scenarios.values():
+        scenario_blk.second_stage.decision_rule_eqns[ss_var_idx].activate()
+
+    return dr_coeffs_adjusted_to_zero
+
+
+def adjust_small_dr_coefficients(master_data):
+    """
+    Determine DR polynomial coefficients with small absolute values
+    and adjust their values to 0, if such adjustments are allowed
+    by the subsolver's tolerances.
+
+    This is carried out separately for each effective second-stage
+    variable. Coefficients participating in DR expression terms
+    whose values are sufficiently small are considered for adjustment.
+    The adjustments are made only if the master model's
+    DR-variable-dependent equality constraints are satisfied
+    up to the subsolver's feasibility tolerances.
+    The process for determining DR variables to adjust is repeated
+    until no new DR variables are adjusted to 0.
+
+    Parameters
+    ----------
+    master_data : MasterData
+        Master problem data.
+    """
+    config = master_data.config
+    master_model = master_data.master_model
+    dr_adjustment_model = master_model.clone()
+    nom_scenario_blk = dr_adjustment_model.scenarios[0, 0]
+
+    dr_dep_eq_to_dr_var_map = ComponentMap()
+    for eq in nom_scenario_blk.first_stage.dr_dependent_equality_cons.values():
+        dr_dep_eq_to_dr_var_map[eq] = ComponentSet(identify_variables(eq.expr))
+
+    ss_var_to_unfixed_dr_var_map = ComponentMap()
+    for ss_var, indexed_dr_var in nom_scenario_blk.eff_ss_var_to_dr_var_map.items():
+        dr_var_objs = list(indexed_dr_var.values())
+        unfixed_dr_var_objs = [var for var in dr_var_objs if not var.fixed]
+
+        # keep track of unfixed DR variables
+        ss_var_to_unfixed_dr_var_map[ss_var] = unfixed_dr_var_objs
+
+    # deactivate all constraints
+    for scenario_blk in dr_adjustment_model.scenarios.values():
+        for var in scenario_blk.all_variables:
+            var.fix()
+        for con in scenario_blk.component_data_objects(Constraint, active=True):
+            con.deactivate()
+
+    # get uncertain parameter bounds
+    uncertain_param_bounds = config.uncertainty_set.parameter_bounds
+    if not uncertain_param_bounds:
+        uncertain_param_bounds = config.uncertainty_set._compute_exact_parameter_bounds(
+            solver=config.global_solver
+        )
+    uncertain_param_abs_val_bounds = [
+        max(abs(lb), abs(ub)) for (lb, ub) in uncertain_param_bounds
+    ]
+    param_to_idx_map = ComponentMap(
+        (param, idx) for idx, param in enumerate(nom_scenario_blk.uncertain_params)
+    )
+
+    for ss_idx, ss_var in enumerate(nom_scenario_blk.eff_ss_var_to_dr_var_map):
+        dr_coeffs_adjusted_to_zero = True
+        time_out = check_time_limit_reached(master_data.timing, config)
+        adjustment_rep = 0
+        while dr_coeffs_adjusted_to_zero and not time_out:
+            # this loop should always be finite, since:
+            # - for each second-stage variable,
+            #   there are finitely many DR variables
+            # - changing a DR variable from zero to nonzero
+            #   is not allowed (so 'cycling' is not possible)
+            # - adjustments of DR variables occurs only if at least
+            #   one DR variable is adjusted to exactly zero
+            # - termination occurs if no DR variables were adjusted
+            #   to zero
+            config.progress_logger.debug(
+                f"Checking DR coefficients to adjust for second-stage variable "
+                f"{ss_var.name!r} (repetition {adjustment_rep})..."
+            )
+            dr_coeffs_adjusted_to_zero = _adjust_small_dr_coefficients(
+                master_data=master_data,
+                ss_var_idx=ss_idx,
+                ss_var=ss_var,
+                dr_adjustment_model=dr_adjustment_model,
+                param_to_idx_map=param_to_idx_map,
+                dr_dep_eq_to_dr_var_map=dr_dep_eq_to_dr_var_map,
+                ss_var_to_unfixed_dr_var_map=ss_var_to_unfixed_dr_var_map,
+                uncertain_param_abs_val_bounds=uncertain_param_abs_val_bounds,
+            )
+            time_out = check_time_limit_reached(master_data.timing, config)
+            adjustment_rep += 1
 
 
 def get_master_dr_degree(master_data):

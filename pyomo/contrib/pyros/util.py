@@ -71,6 +71,7 @@ ABS_CON_CHECK_FEAS_TOL = 1e-5
 PRETRIANGULAR_VAR_COEFF_TOL = 1e-6
 POINT_IN_UNCERTAINTY_SET_TOL = 1e-8
 DR_POLISHING_PARAM_PRODUCT_ZERO_TOL = 1e-10
+DR_ADJUSTMENT_MONOMIAL_ABS_VAL_TOL = 1e-7
 
 TIC_TOC_SOLVE_TIME_ATTR = "pyros_tic_toc_time"
 DEFAULT_LOGGER_NAME = "pyomo.contrib.pyros"
@@ -99,6 +100,7 @@ class TimingData:
         "main.master_feasibility",
         "main.master",
         "main.dr_polishing",
+        "main.dr_small_val_adjustment",
         "main.local_separation",
         "main.global_separation",
     }
@@ -3130,6 +3132,9 @@ def add_decision_rule_constraints(model_data):
     model_data.working_model.dr_var_to_exponent_map = dr_var_to_exponent_map = (
         ComponentMap()
     )
+    model_data.working_model.dr_var_to_param_combo_map = dr_var_to_param_combo_map = (
+        ComponentMap()
+    )
 
     # facilitate retrieval of DR equation for a given
     # effective second-stage variable later
@@ -3166,6 +3171,9 @@ def add_decision_rule_constraints(model_data):
             # map decision rule var to degree (exponent) of the
             # associated monomial with respect to the uncertain params
             dr_var_to_exponent_map[dr_var] = len(param_combo)
+
+            # facilitate later extraction of decision rule var values
+            dr_var_to_param_combo_map[dr_var] = param_combo
 
         # declare constraint on model
         decision_rule_eqns[idx] = dr_expression - eff_ss_var == 0
